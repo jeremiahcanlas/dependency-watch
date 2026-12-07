@@ -1,0 +1,48 @@
+# Reusable workflow: installs a repo's dependencies and runs its check scripts
+# (lint, type check and build by default) on a pull request.
+# Repos opt in with a small caller workflow; see examples/pr-checks.yml.
+name: PR checks
+
+on:
+  workflow_call:
+    inputs:
+      scripts:
+        description: npm scripts to run in order, separated by spaces. Each must exist in package.json.
+        type: string
+        default: lint typecheck build
+
+jobs:
+  run-scripts:
+    runs-on: ubuntu-latest
+    # The caller must grant at least this; a called workflow can only narrow it.
+    permissions:
+      contents: read
+    # A new push to the same PR cancels the run that's still checking the old commit.
+    concurrency:
+      group: pr-checks-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Same Node version the repo pins for local work and deploys.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The script list comes in through env rather than straight into the shell
+      # text, so a caller's input can't inject commands.
+      - name: Run checks
+        env:
+          SCRIPTS: ${{ inputs.scripts }}
+        run: |
+          for script in $SCRIPTS; do
+            echo "::group::npm run $script"
+            npm run "$script" || { echo "::error::npm run $script failed"; exit 1; }
+            echo "::endgroup::"
+          done
