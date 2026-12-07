@@ -1,0 +1,207 @@
+# Reusable workflow: audits production dependencies and lists outdated packages,
+# then keeps one open issue per repo up to date with the findings.
+# Repos opt in with a small caller workflow; see examples/caller.yml.
+name: Dependency report
+
+on:
+  workflow_call:
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    # The caller must grant at least these; a called workflow can only narrow them.
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      # npm outdated compares against what is installed, so node_modules has to exist.
+      # Install scripts are skipped: nothing here needs them, and it keeps the run fast and safe.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Both commands exit 1 when they find something. That is the expected case here,
+      # so the exit code is ignored and the report step reads the JSON instead
+      # (real npm failures still surface there as an "error" object).
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --json > "$RUNNER_TEMP/audit.json" || true
+
+      - name: List outdated packages
+        run: npm outdated --long --json > "$RUNNER_TEMP/outdated.json" || true
+
+      - name: Open, update or close the report issue
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const LABEL = 'dependency-report';
+            const SEVERITIES = ['critical', 'high', 'moderate', 'low', 'info'];
+            const SEVERITY_TITLES = {
+              critical: 'Critical',
+              high: 'High',
+              moderate: 'Moderate',
+              low: 'Low',
+              info: 'Info',
+            };
+            const DEPENDENCY_TYPE_TITLES = {
+              dependencies: 'Dependencies',
+              devDependencies: 'Dev dependencies',
+              optionalDependencies: 'Optional dependencies',
+              peerDependencies: 'Peer dependencies',
+            };
+
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const today = new Date().toISOString().slice(0, 10);
+
+            function readNpmJson(fileName) {
+              const raw = fs.readFileSync(path.join(process.env.RUNNER_TEMP, fileName), 'utf8').trim();
+              if (raw === '') return {};
+              const parsed = JSON.parse(raw);
+              if (parsed.error) {
+                throw new Error(`npm failed writing ${fileName}: ${parsed.error.summary || JSON.stringify(parsed.error)}`);
+              }
+              return parsed;
+            }
+
+            // Pipes would split a markdown table cell.
+            function cell(text) {
+              return String(text).replace(/\|/g, '\\|');
+            }
+
+            function describeFix(fixAvailable) {
+              if (fixAvailable === true) return 'Yes, `npm audit fix`';
+              if (!fixAvailable) return 'No';
+              const breaking = fixAvailable.isSemVerMajor ? ' (major, breaking)' : '';
+              return `\`${fixAvailable.name}@${fixAvailable.version}\`${breaking}`;
+            }
+
+            // "via" mixes advisory objects with names of other vulnerable packages
+            // (for transitive issues), so show advisories when there are any.
+            function describeAdvisories(via) {
+              const advisories = via.filter((entry) => typeof entry === 'object');
+              if (advisories.length === 0) return `Through ${via.join(', ')}`;
+              return advisories.map((advisory) => `[${cell(advisory.title)}](${advisory.url})`).join('<br>');
+            }
+
+            function vulnerabilitySection(vulnerabilities) {
+              if (vulnerabilities.length === 0) return 'None found. 🎉';
+              return SEVERITIES.map((severity) => {
+                const matching = vulnerabilities.filter((vulnerability) => vulnerability.severity === severity);
+                if (matching.length === 0) return '';
+                const rows = matching.map((vulnerability) =>
+                  `| \`${vulnerability.name}\`${vulnerability.isDirect ? '' : ' (transitive)'} | \`${cell(vulnerability.range)}\` | ${describeAdvisories(vulnerability.via)} | ${describeFix(vulnerability.fixAvailable)} |`
+                );
+                return [
+                  `### ${SEVERITY_TITLES[severity]} (${matching.length})`,
+                  '| Package | Vulnerable versions | Advisory | Fix |',
+                  '| --- | --- | --- | --- |',
+                  ...rows,
+                ].join('\n');
+              }).filter(Boolean).join('\n\n');
+            }
+
+            function outdatedSection(outdatedPackages) {
+              if (outdatedPackages.length === 0) return 'Everything is on the latest version.';
+              // Known types in a fixed order (production first), then anything npm adds later.
+              const foundTypes = new Set(outdatedPackages.map((outdated) => outdated.type));
+              const knownTypes = Object.keys(DEPENDENCY_TYPE_TITLES).filter((type) => foundTypes.has(type));
+              const otherTypes = [...foundTypes].filter((type) => !(type in DEPENDENCY_TYPE_TITLES));
+              return [...knownTypes, ...otherTypes].map((type) => {
+                const rows = outdatedPackages
+                  .filter((outdated) => outdated.type === type)
+                  .map((outdated) => `| \`${outdated.name}\` | ${outdated.current || 'missing'} | ${outdated.wanted} | ${outdated.latest} |`);
+                return [
+                  `### ${DEPENDENCY_TYPE_TITLES[type] || type} (${rows.length})`,
+                  '| Package | Current | Wanted (in range) | Latest |',
+                  '| --- | --- | --- | --- |',
+                  ...rows,
+                ].join('\n');
+              }).join('\n\n');
+            }
+
+            async function ensureLabel() {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: LABEL });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: LABEL,
+                  color: 'd93f0b',
+                  description: 'Weekly dependency audit and update report',
+                });
+              }
+            }
+
+            const audit = readNpmJson('audit.json');
+            const vulnerabilities = Object.values(audit.vulnerabilities || {});
+
+            // In workspaces npm reports one entry per location, as an array.
+            const outdatedPackages = Object.entries(readNpmJson('outdated.json')).flatMap(([name, details]) =>
+              [details].flat().map((detail) => ({ name, ...detail }))
+            );
+
+            const body = [
+              `Weekly dependency report for **${owner}/${repo}**, ${today} ([workflow run](${runUrl})).`,
+              '## Vulnerabilities in production dependencies',
+              vulnerabilitySection(vulnerabilities),
+              '## Outdated packages',
+              outdatedSection(outdatedPackages),
+            ].join('\n\n');
+
+            await core.summary.addRaw(body).write();
+
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: LABEL,
+              per_page: 1,
+            });
+            const existingIssue = openIssues[0];
+
+            if (vulnerabilities.length === 0 && outdatedPackages.length === 0) {
+              if (!existingIssue) {
+                core.info('Nothing to report.');
+                return;
+              }
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: existingIssue.number,
+                body: `All clear as of ${today} ([workflow run](${runUrl})). Closing.`,
+              });
+              await github.rest.issues.update({ owner, repo, issue_number: existingIssue.number, state: 'closed' });
+              core.info(`Closed #${existingIssue.number}.`);
+              return;
+            }
+
+            const title = `Dependency report: ${vulnerabilities.length} vulnerable, ${outdatedPackages.length} outdated`;
+
+            if (existingIssue) {
+              await github.rest.issues.update({ owner, repo, issue_number: existingIssue.number, title, body });
+              // Editing an issue sends no notification; a comment does.
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: existingIssue.number,
+                body: `Report updated for ${today}: ${vulnerabilities.length} vulnerable, ${outdatedPackages.length} outdated ([workflow run](${runUrl})).`,
+              });
+              core.info(`Updated #${existingIssue.number}.`);
+              return;
+            }
+
+            await ensureLabel();
+            const { data: createdIssue } = await github.rest.issues.create({ owner, repo, title, body, labels: [LABEL] });
+            core.info(`Opened #${createdIssue.number}.`);
