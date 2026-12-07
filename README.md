@@ -21,6 +21,15 @@ The repo needs:
 - a committed `package-lock.json`, because the workflow uses `npm ci`;
 - Issues turned on in its settings.
 
+## Automatic update PRs (optional)
+
+The report only tells you what's out of date. To have the easy updates opened as PRs too, also add:
+
+- [`examples/dependabot.yml`](examples/dependabot.yml) as `.github/dependabot.yml`. On Mondays at 9:00, an hour after the report, Dependabot opens one PR with all minor and patch updates. Major upgrades are left out and stay in the report.
+- **Dependabot security updates**, turned on under Settings → Code security, so that fixes for known vulnerabilities get PRs as well.
+
+Dependabot doesn't check that its updates work. Any CI the repo already has runs on its PRs, and that is the only check.
+
 ## Things to know
 
 - Changes to `.github/workflows/dependency-report.yml` here reach every repo on its next run, because callers point at `@main`.
