@@ -24,20 +24,30 @@ jobs:
 
       # npm outdated compares against what is installed, so node_modules has to exist.
       # Install scripts are skipped: nothing here needs them, and it keeps the run fast and safe.
+      # A failed install (usually a lockfile out of sync with package.json) goes into the
+      # report instead of failing the run, so it shows up in the issue like any other finding.
+      # shell: bash turns on pipefail, so tee doesn't hide npm's exit code.
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        id: install
+        continue-on-error: true
+        shell: bash
+        run: npm ci --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/install.log"
 
       # Both commands exit 1 when they find something. That is the expected case here,
       # so the exit code is ignored and the report step reads the JSON instead
       # (real npm failures still surface there as an "error" object).
+      # npm audit reads the lockfile, so it still works when the install failed.
       - name: Audit production dependencies
         run: npm audit --omit=dev --json > "$RUNNER_TEMP/audit.json" || true
 
       - name: List outdated packages
+        if: steps.install.outcome == 'success'
         run: npm outdated --long --json > "$RUNNER_TEMP/outdated.json" || true
 
       - name: Open, update or close the report issue
         uses: actions/github-script@v9
+        env:
+          INSTALL_SUCCEEDED: ${{ steps.install.outcome == 'success' }}
         with:
           script: |
             const fs = require('fs');
@@ -59,7 +69,11 @@ jobs:
               peerDependencies: 'Peer dependencies',
             };
 
+            // npm prints a long usage text after the real error; the first lines are the useful part.
+            const MAX_INSTALL_ERROR_LINES = 15;
+
             const { owner, repo } = context.repo;
+            const installSucceeded = process.env.INSTALL_SUCCEEDED === 'true';
             const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const today = new Date().toISOString().slice(0, 10);
 
@@ -129,6 +143,20 @@ jobs:
               }).join('\n\n');
             }
 
+            function installFailureSection() {
+              const errorLines = fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'install.log'), 'utf8')
+                .split('\n')
+                .filter((line) => line.startsWith('npm error') && line.trim() !== 'npm error')
+                .slice(0, MAX_INSTALL_ERROR_LINES);
+              return [
+                '`npm ci` could not install the dependencies, so outdated packages were not checked. ' +
+                  'This usually means `package-lock.json` is out of sync with `package.json`: run `npm install` and commit the updated lockfile.',
+                '```',
+                ...errorLines,
+                '```',
+              ].join('\n');
+            }
+
             async function ensureLabel() {
               try {
                 await github.rest.issues.getLabel({ owner, repo, name: LABEL });
@@ -147,17 +175,21 @@ jobs:
             const audit = readNpmJson('audit.json');
             const vulnerabilities = Object.values(audit.vulnerabilities || {});
 
+            // The outdated step is skipped when the install failed, so there is no file to read.
             // In workspaces npm reports one entry per location, as an array.
-            const outdatedPackages = Object.entries(readNpmJson('outdated.json')).flatMap(([name, details]) =>
-              [details].flat().map((detail) => ({ name, ...detail }))
-            );
+            const outdatedPackages = installSucceeded
+              ? Object.entries(readNpmJson('outdated.json')).flatMap(([name, details]) =>
+                  [details].flat().map((detail) => ({ name, ...detail }))
+                )
+              : [];
 
             const body = [
               `Weekly dependency report for **${owner}/${repo}**, ${today} ([workflow run](${runUrl})).`,
+              ...(installSucceeded ? [] : ['## Install failed', installFailureSection()]),
               '## Vulnerabilities in production dependencies',
               vulnerabilitySection(vulnerabilities),
               '## Outdated packages',
-              outdatedSection(outdatedPackages),
+              installSucceeded ? outdatedSection(outdatedPackages) : 'Not checked, because the install failed.',
             ].join('\n\n');
 
             await core.summary.addRaw(body).write();
@@ -171,7 +203,7 @@ jobs:
             });
             const existingIssue = openIssues[0];
 
-            if (vulnerabilities.length === 0 && outdatedPackages.length === 0) {
+            if (installSucceeded && vulnerabilities.length === 0 && outdatedPackages.length === 0) {
               if (!existingIssue) {
                 core.info('Nothing to report.');
                 return;
@@ -187,7 +219,10 @@ jobs:
               return;
             }
 
-            const title = `Dependency report: ${vulnerabilities.length} vulnerable, ${outdatedPackages.length} outdated`;
+            const findingsSummary = installSucceeded
+              ? `${vulnerabilities.length} vulnerable, ${outdatedPackages.length} outdated`
+              : `install failed, ${vulnerabilities.length} vulnerable`;
+            const title = `Dependency report: ${findingsSummary}`;
 
             if (existingIssue) {
               await github.rest.issues.update({ owner, repo, issue_number: existingIssue.number, title, body });
@@ -196,7 +231,7 @@ jobs:
                 owner,
                 repo,
                 issue_number: existingIssue.number,
-                body: `Report updated for ${today}: ${vulnerabilities.length} vulnerable, ${outdatedPackages.length} outdated ([workflow run](${runUrl})).`,
+                body: `Report updated for ${today}: ${findingsSummary} ([workflow run](${runUrl})).`,
               });
               core.info(`Updated #${existingIssue.number}.`);
               return;
