@@ -1,5 +1,6 @@
-# Reusable workflow: installs a repo's dependencies and runs its check scripts
-# (lint, type check and build by default) on a pull request.
+# Reusable workflow for pull requests: installs a repo's dependencies and runs its
+# check scripts (lint, type check and build by default), and fails if the PR adds
+# a package with a known high or critical vulnerability.
 # Repos opt in with a small caller workflow; see examples/pr-checks.yml.
 name: PR checks
 
@@ -46,3 +47,19 @@ jobs:
             npm run "$script" || { echo "::error::npm run $script failed"; exit 1; }
             echo "::endgroup::"
           done
+
+  # Dependabot alerts cover vulnerable packages already on the default branch;
+  # this stops a PR from adding new ones. It reads the dependency graph through
+  # GitHub's API, so it needs no checkout or install.
+  dependency-review:
+    # It compares the PR's base and head, so a push or manual run has nothing to review.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
+          # Only packages that ship with the app block the PR; dev tools don't.
+          fail-on-scopes: runtime
