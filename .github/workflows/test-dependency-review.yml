@@ -1,0 +1,10 @@
+# Temporary: runs this branch's pr-checks.yml against a known-vulnerable package.
+name: Test dependency review
+on: pull_request
+jobs:
+  pr-checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-checks.yml
+    with:
+      scripts: ""

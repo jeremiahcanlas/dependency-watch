@@ -1,0 +1,7 @@
+{
+  "name": "dependency-review-test",
+  "private": true,
+  "dependencies": {
+    "lodash": "4.17.15"
+  }
+}
