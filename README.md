@@ -1,38 +1,27 @@
 # dependency-watch
 
-A shared GitHub Actions workflow that checks an npm project every week and reports the results in a single GitHub issue.
+Shared setup for keeping my npm repos' dependencies current and their pull requests checked:
 
-Each run:
+- **[Dependabot](#dependabot)** opens update PRs and fix PRs for vulnerabilities.
+- **[PR checks](#pr-checks)** run lint, type check and build on every pull request, Dependabot's included, and block merging while they fail.
 
-1. Runs `npm audit --omit=dev`, so only packages that ship with the app are audited.
-2. Runs `npm outdated` on all packages, including dev tools.
-3. Writes the report to the issue labelled `dependency-report`:
-   - vulnerabilities grouped by severity, critical first, with the advisory and any available fix;
-   - outdated packages grouped by dependency type.
+## Dependabot
 
-The issue opens if anything turns up: any vulnerability, or any outdated package. Later runs edit that same issue and add a comment, because a comment sends a notification and an edit doesn't. When a run finds nothing, the issue gets an "all clear" comment and is closed. Every run also puts the report on its run page in the Actions tab.
+Copy [`examples/dependabot.yml`](examples/dependabot.yml) to `.github/dependabot.yml`. Every Monday at 9:00 New York time, Dependabot opens:
 
-## Adding a repo
+- one PR with all minor and patch updates;
+- a separate PR for each major update, to test and merge on its own. To skip one, comment `@dependabot ignore this major version` on its PR.
 
-Copy [`examples/caller.yml`](examples/caller.yml) to `.github/workflows/dependency-report.yml` in the repo. It runs on Mondays at 8:00 New York time. To run it right away, open the repo's Actions tab, pick **Dependency report** and click **Run workflow**.
+`@types/node` majors are skipped on purpose. The types should match the Node version in `.nvmrc`, so bump them by hand when the repo moves to a new Node. Leave that rule out in a repo that doesn't use `@types/node`.
 
-The repo needs:
+Then turn these on in the repo's security settings:
 
-- a committed `package-lock.json`, because the workflow uses `npm ci`;
-- Issues turned on in its settings.
+- **Dependabot alerts**: one alert per known vulnerability, in the Security tab. An alert closes itself when the fix reaches the default branch.
+- **Dependabot security updates**: a fix PR for each alert, opened as soon as the advisory is published, not on the weekly schedule.
 
-## Automatic update PRs (optional)
+Dependabot waits 3 days after a release before proposing it in a version update, so a broken or compromised release has time to be pulled first. Security updates don't wait.
 
-The report only tells you what's out of date. To have the easy updates opened as PRs too, also add:
-
-- [`examples/dependabot.yml`](examples/dependabot.yml) as `.github/dependabot.yml`. On Mondays at 9:00, an hour after the report, Dependabot opens one PR with all minor and patch updates. Major upgrades are left out and stay in the report.
-- **Dependabot security updates**, turned on under Settings → Code security, so that fixes for known vulnerabilities get PRs as well.
-
-Dependabot doesn't check that its updates work. Any CI the repo already has runs on its PRs, and that is the only check; the [pull request checks](#pull-request-checks-optional) below add one.
-
-## Pull request checks (optional)
-
-A second shared workflow runs a repo's own checks on every pull request, so a broken change, or a Dependabot update that breaks the build, shows a failing check before anything merges.
+## PR checks
 
 Copy [`examples/pr-checks.yml`](examples/pr-checks.yml) to `.github/workflows/pr-checks.yml`. It installs with `npm ci`, then runs `npm run lint`, `npm run typecheck` and `npm run build`, stopping at the first one that fails. A repo with different scripts passes its own list:
 
@@ -53,8 +42,4 @@ The repo needs:
 
 The check doesn't block merging until you require it. After it has run once, add a ruleset on `main` (Settings → Rules → Rulesets) with **Require status checks to pass** and pick **pr-checks / run-scripts**. Dependabot's PRs then can't merge while the check fails either.
 
-## Things to know
-
-- Changes to either workflow here reach every repo on its next run, because callers point at `@main`.
-- GitHub turns off scheduled workflows in a public repo after 60 days with no activity. If a quiet repo stops getting reports, turn the workflow back on from its Actions tab.
-- The workflow's script runs in [`actions/github-script`](https://github.com/actions/github-script). It is written inline because a called workflow can't read files from this repo unless it checks the repo out first.
+Changes to the workflow here reach every repo on its next run, because callers point at `@main`.
