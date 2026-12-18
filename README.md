@@ -26,7 +26,7 @@ Dependabot waits 3 days after a release before proposing it in a version update,
 
 Copy [`examples/pr-checks.yml`](examples/pr-checks.yml) to `.github/workflows/pr-checks.yml`. It runs two jobs side by side.
 
-**run-scripts** installs with `npm ci`, then runs `npm run lint`, `npm run typecheck` and `npm run build`, stopping at the first one that fails. A repo with different scripts passes its own list:
+**run-scripts** installs with `npm ci`, then runs `npm run lint`, `npm run typecheck` and `npm run build`, stopping at the first one that fails. A new push to a PR cancels the run still checking the old commit. A caller that also runs on pushes to its default branch gets a check for every commit there, since those runs never cancel each other. A repo with different scripts passes its own list:
 
 ```yaml
 jobs:
@@ -47,7 +47,7 @@ The repo needs:
 
 The checks don't block merging until you require them. After they have run once, add a ruleset on the default branch (Settings → Rules → Rulesets) with **Require status checks to pass** and pick **pr-checks / run-scripts** and **pr-checks / dependency-review**. Dependabot's PRs then can't merge while a check fails either.
 
-Changes to the workflow here reach every repo on its next run, because callers point at `@main`.
+Changes to the workflow here reach every repo on its next run, because callers point at `@main`. That includes the actions it uses: [`.github/dependabot.yml`](.github/dependabot.yml) opens a PR here each Monday when one has a new version, so the callers need no `github-actions` entry of their own. Merging that PR updates every repo at once.
 
 ## Security settings
 

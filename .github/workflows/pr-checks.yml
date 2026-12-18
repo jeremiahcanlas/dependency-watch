@@ -19,8 +19,11 @@ jobs:
     permissions:
       contents: read
     # A new push to the same PR cancels the run that's still checking the old commit.
+    # Any other event (a push to main, a manual run) gets a group of its own, so
+    # every commit there keeps its check: a shared group would also replace a run
+    # still waiting to start, even without cancel-in-progress.
     concurrency:
-      group: pr-checks-${{ github.ref }}
+      group: pr-checks-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
@@ -58,8 +61,8 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Only packages that ship with the app block the PR; dev tools don't. That's
+      # the action's default scope (runtime), so only the severity is set here.
       - uses: actions/dependency-review-action@v5
         with:
           fail-on-severity: high
-          # Only packages that ship with the app block the PR; dev tools don't.
-          fail-on-scopes: runtime
