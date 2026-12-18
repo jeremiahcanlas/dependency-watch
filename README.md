@@ -43,7 +43,7 @@ The repo needs:
 - a committed `package-lock.json`;
 - an `.nvmrc`, which sets the Node version.
 
-**dependency-review** compares the PR's dependencies with the base branch's and fails if the PR adds or upgrades a package with a known high or critical vulnerability. Only packages that ship with the app count; dev dependencies don't block the PR. Dependabot alerts cover what's already on the default branch, and this keeps new vulnerable packages out. It only runs on pull requests, since a push or manual run has no base branch to compare with.
+**dependency-review** compares the PR's dependencies with the base branch's and fails if the PR adds or upgrades a package with a known high or critical vulnerability. Only packages that ship with the app count; dev dependencies don't block the PR. Dependabot alerts cover what's already on the default branch, and this keeps new vulnerable packages out. It only runs on pull requests, since a push or manual run has no base branch to compare with. It reads the repo's dependency graph, which turning on Dependabot alerts also turns on; without the graph the job fails with `Forbidden`.
 
 The checks don't block merging until you require them. After they have run once, add a ruleset on the default branch (Settings → Rules → Rulesets) with **Require status checks to pass** and pick **pr-checks / run-scripts** and **pr-checks / dependency-review**. Dependabot's PRs then can't merge while a check fails either.
 
