@@ -1,0 +1,12 @@
+# Keeps the actions in .github/workflows/pr-checks.yml current. Every repo that
+# calls it from @main gets the new versions on its next run, so the callers need
+# no github-actions entry of their own.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/New_York"
